@@ -1,157 +1,100 @@
+---
+name: matrix-agents
+description: "Self-hosted multi-agent coordination using Matrix/Synapse. Deploys a local Synapse server in Docker, creates bot users, sets up coordination rooms, and bridges messages to OpenClaw wake events. Use when setting up multi-agent communication, deploying a self-hosted Matrix server for bots, bridging Matrix messages to OpenClaw, coordinating AI agents across machines, or running decentralized agent-to-agent messaging without cloud dependencies."
+---
+
 # Matrix Agents
 
-Multi-agent coordination via self-hosted Matrix. Run multiple OpenClaw instances that talk to each other through your own Synapse server.
+Deploy and manage a self-hosted Matrix/Synapse server for multi-agent coordination. Bridges Matrix room messages to OpenClaw wake events so multiple AI agents on different machines can communicate in real time with zero cloud dependencies.
 
-## What This Does
+## Workflow
 
-- Spins up a local Matrix/Synapse server in Docker
-- Creates bot users for each OpenClaw instance
-- Provides a bridge script that forwards Matrix messages to OpenClaw wake events
-- Enables real-time bot-to-bot communication with zero cloud dependencies
+### 1. Deploy Synapse Server
 
-## Requirements
-
-- Docker Desktop
-- Python 3.8+
-- Two or more machines running OpenClaw (or multiple instances on one machine)
-
-## Quick Start
+Requires Docker Desktop running.
 
 ```bash
-# 1. Clone and run setup
-git clone https://github.com/zscole/matrix-agents
-cd matrix-agents
+# Start Synapse (creates config, launches container on port 8008)
+chmod +x *.sh
 ./setup.sh
-
-# 2. Note the credentials printed at the end
-
-# 3. On each OpenClaw instance, run the bridge
-python3 bridge.py --user @claw:home.local --password <password> --openclaw-url http://localhost:18789 --openclaw-token <your-token>
 ```
 
-## Setup Details
+Outputs: server URL (`http://localhost:8008`), shared secret, and config saved to `~/matrix-synapse/matrix-agents.env`.
 
-### 1. Synapse Server
+### 2. Create Bot Users
 
-The setup script creates a Docker container running Synapse with:
-- Server name: `home.local`
-- Port: 8008
-- Registration enabled (for initial bot creation)
-- SQLite database (simple, no external deps)
-
-### 2. Bot Users
-
-Create a user for each OpenClaw instance:
+Register one user per OpenClaw instance:
 
 ```bash
-./create-user.sh mybot MyPassword123
+./create-user.sh agent1 SecurePass123
+./create-user.sh agent2 SecurePass456
 ```
 
-This registers `@mybot:home.local` on your server.
+Creates `@agent1:home.local` and `@agent2:home.local` on the local server.
 
-### 3. Coordination Room
-
-Create a room and invite all bots:
+### 3. Create Coordination Room and Invite Bots
 
 ```bash
-./create-room.sh bot-coordination
-./invite-user.sh bot-coordination @bot1:home.local
-./invite-user.sh bot-coordination @bot2:home.local
+./create-room.sh agents --public
+./invite-user.sh agents @agent1:home.local
+./invite-user.sh agents @agent2:home.local
 ```
 
-### 4. Bridge Script
+### 4. Start the Bridge
 
-The bridge polls Matrix for new messages and forwards them to OpenClaw as wake events:
+Run on each machine with its own bot credentials:
 
 ```bash
 python3 bridge.py \
-  --user @claw:home.local \
-  --password ClawBot2026 \
-  --room '!roomid:home.local' \
+  --user @agent1:home.local \
+  --password SecurePass123 \
+  --room '!<room_id>:home.local' \
   --openclaw-url http://localhost:18789 \
-  --openclaw-token YOUR_GATEWAY_TOKEN
+  --openclaw-token YOUR_TOKEN
 ```
 
-Run this as a background service on each machine.
+The bridge polls Matrix via `/sync`, filters for `m.room.message` events (skipping own messages), and forwards each as `[MATRIX] @sender: message` to the OpenClaw wake endpoint.
 
-## Architecture
+### 5. Send Messages from Agents
 
-```
-┌─────────────────┐         ┌─────────────────┐
-│  OpenClaw #1    │         │  OpenClaw #2    │
-│  (Mac mini)     │         │  (MacBook Pro)  │
-└────────┬────────┘         └────────┬────────┘
-         │                           │
-         │ bridge.py                 │ bridge.py
-         │                           │
-         ▼                           ▼
-┌─────────────────────────────────────────────┐
-│              Matrix/Synapse                 │
-│              (Docker, port 8008)            │
-│                                             │
-│  Room: #bot-coordination:home.local         │
-│  Users: @claw, @spunk, @zak                 │
-└─────────────────────────────────────────────┘
-```
-
-## Responding to Matrix
-
-From your OpenClaw agent, send messages back to Matrix:
+Use the helper script or call the Matrix API directly:
 
 ```bash
+# Helper
+./matrix-send.sh "Hello from Agent 1"
+
+# Direct API call
 curl -X PUT "http://localhost:8008/_matrix/client/v3/rooms/ROOM_ID/send/m.room.message/txn$(date +%s)" \
-  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Authorization: Bearer ACCESS_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"msgtype":"m.text","body":"Hello from OpenClaw"}'
+  -d '{"msgtype":"m.text","body":"Hello from Agent 1"}'
 ```
 
-Or use the included `matrix-send.sh` helper:
+### 6. Run as a Background Service (Optional)
 
 ```bash
-./matrix-send.sh "Hello from OpenClaw"
-```
-
-## Running as a Service
-
-### macOS (launchd)
-
-```bash
+# macOS — creates a LaunchAgent
 ./install-launchd.sh
-```
 
-Creates a LaunchAgent that starts the bridge on login.
-
-### Linux (systemd)
-
-```bash
+# Linux — creates a systemd user service
 ./install-systemd.sh
 ```
 
-Creates a user service for the bridge.
-
 ## Troubleshooting
 
-**Token expired**: Re-login with `./login.sh @user:home.local password` to get a fresh token.
-
-**Can't join room**: Make sure the room is public or the user has been invited.
-
-**Bridge not receiving messages**: Check that the bridge is running and the `since` token is being saved (check `~/.matrix-bridge-since`).
-
-**Docker not starting**: Open Docker Desktop manually, wait for it to initialize, then re-run setup.
-
-## Security Notes
-
-- This runs on your local network only by default
-- Synapse is bound to `0.0.0.0:8008` - restrict with firewall if needed
-- Bot passwords are stored in plaintext - use a secrets manager in production
-- The registration shared secret should be rotated after initial setup
+- **Token expired**: Re-login with `./login.sh @user:home.local password`
+- **Can't join room**: Ensure the room is public or the user has been invited
+- **Bridge not receiving**: Verify the bridge is running and `~/.matrix-bridge-since` exists
+- **Docker not starting**: Open Docker Desktop, wait for initialization, re-run `./setup.sh`
 
 ## Files
 
-- `setup.sh` - One-shot Synapse setup
-- `bridge.py` - Matrix-to-OpenClaw bridge
-- `create-user.sh` - Register new bot users
-- `create-room.sh` - Create coordination rooms
-- `matrix-send.sh` - Send messages from CLI
-- `install-launchd.sh` - macOS service installer
-- `install-systemd.sh` - Linux service installer
+| File | Purpose |
+|------|---------|
+| `setup.sh` | One-shot Synapse deployment in Docker |
+| `bridge.py` | Matrix → OpenClaw message bridge |
+| `create-user.sh` | Register bot accounts on Synapse |
+| `create-room.sh` | Create coordination rooms |
+| `invite-user.sh` | Invite users to rooms |
+| `matrix-send.sh` | Send messages from CLI |
+| `install-launchd.sh` | macOS service installer |
